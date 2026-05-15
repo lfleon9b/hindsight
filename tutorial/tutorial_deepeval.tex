@@ -1,0 +1,377 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{microtype}
+\usepackage{parskip}
+\usepackage{enumitem}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{hyperref}
+\usepackage{titling}
+\usepackage{titlesec}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black!70,
+  urlcolor=blue!50!black,
+  citecolor=blue!50!black,
+  pdftitle={Protocolo -- deepeval como capa de evaluacion del benchmark de etiquetas}
+}
+
+\titleformat{\section}{\normalfont\large\bfseries}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\normalfont\normalsize\bfseries}{\thesubsection}{0.6em}{}
+\titlespacing*{\section}{0pt}{1.1ex}{0.6ex}
+\titlespacing*{\subsection}{0pt}{0.9ex}{0.4ex}
+
+\definecolor{codebg}{HTML}{F6F8FA}
+\definecolor{codeborder}{HTML}{D0D7DE}
+\definecolor{codekw}{HTML}{8250DF}
+\definecolor{codestr}{HTML}{0A3069}
+\definecolor{codecomment}{HTML}{6E7781}
+
+\lstdefinestyle{code}{
+  backgroundcolor=\color{codebg},
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{codekw}\bfseries,
+  stringstyle=\color{codestr},
+  commentstyle=\color{codecomment}\itshape,
+  showstringspaces=false,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  rulecolor=\color{codeborder},
+  framerule=0.4pt,
+  framesep=4pt,
+  xleftmargin=6pt,
+  xrightmargin=2pt,
+  columns=fullflexible,
+  keepspaces=true,
+  upquote=true,
+  tabsize=2,
+  aboveskip=0.6ex,
+  belowskip=0.6ex,
+  literate=%
+    {á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'\i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1
+    {Á}{{\'A}}1 {É}{{\'E}}1 {Í}{{\'\I}}1 {Ó}{{\'O}}1 {Ú}{{\'U}}1
+    {ñ}{{\~n}}1 {Ñ}{{\~N}}1 {ü}{{\"u}}1 {Ü}{{\"U}}1 {¿}{{?`}}1 {¡}{{!`}}1
+}
+\lstset{style=code}
+
+\title{\vspace{-1.2cm}\textbf{Protocolo: usar \texttt{deepeval} como capa de\\ evaluaci\'on del benchmark de etiquetas de herbicidas}}
+\author{INIA --- Paper 1: Ingestion \& Memory}
+\date{\today}
+
+\sloppy
+
+\begin{document}
+\maketitle
+\vspace{-0.8cm}
+
+\noindent\small
+Documento complementario a \path{tutorial_hindsight.tex}. Aquel cubre instalar Hindsight e
+ingestar las etiquetas; \emph{este} explica c\'omo conectar \textbf{deepeval} como la capa que
+\emph{puntua} las respuestas. La meta de Paper 1 es comparar sistemas de memoria con preguntas
+id\'enticas y m\'etricas id\'enticas: \texttt{deepeval} aporta ese arn\'es de m\'etricas comun.
+\normalsize
+
+\section{¿Qu\'e es \texttt{deepeval} y por qu\'e lo necesitamos?}
+
+\texttt{deepeval} es un \emph{framework} de evaluaci\'on de aplicaciones con LLM (an\'alogo a
+\texttt{pytest}, pero para medir calidad de respuestas en vez de correctitud de c\'odigo).
+Su valor para Paper 1 es triple:
+
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+  \item \textbf{M\'etricas listas y revisadas} --- en vez de un juez LLM escrito a mano,
+        trae m\'etricas calibradas: fidelidad, relevancia, precisi\'on de recuperaci\'on, etc.
+  \item \textbf{Un \emph{test case} estandar} --- todos los sistemas de memoria
+        (Hindsight, MemPalace, PageIndex, Graphiti\dots) se vuelcan al mismo objeto
+        \texttt{LLMTestCase}. Cambiar de sistema es cambiar qui\'en rellena los campos;
+        las m\'etricas y el reporte no cambian.
+  \item \textbf{Mide ``cita verificable''} --- las m\'etricas de recuperaci\'on
+        (\S\ref{sec:metricas}) miden exactamente la pregunta central del paper: ¿el sistema
+        respondi\'o a partir del fragmento correcto de la etiqueta, o alucin\'o?
+\end{itemize}
+
+\paragraph{Estado actual del repo.} Hoy \path{scripts/eval_benchmark.py} ya eval\'ua Hindsight,
+pero con un \textbf{juez Anthropic escrito a mano} (la funci\'on \texttt{anthropic\_judge}).
+\texttt{deepeval} est\'a clonado en \path{repos/deepeval/} pero \textbf{no instalado} (la carpeta
+\path{envs/} esta vac\'ia). Este protocolo describe c\'omo instalarlo y reemplazar ese juez
+artesanal por el arn\'es estandar. El pipeline conceptual no cambia: sigue siendo
+\emph{recolectar respuestas} $\rightarrow$ \emph{juzgar}; solo cambia el ``juez''.
+
+\section{Glosario de t\'erminos}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{l X}
+\toprule
+\textbf{T\'ermino} & \textbf{Qu\'e significa en este contexto} \\
+\midrule
+\textbf{LLM-judge} & Un LLM que act\'ua de evaluador: lee la pregunta, la respuesta de
+  referencia y la del sistema, y dictamina si son equivalentes. Reemplaza la comparaci\'on
+  exacta de strings, que falla cuando la respuesta es correcta pero con otras palabras. \\
+\textbf{\texttt{LLMTestCase}} & La unidad de evaluaci\'on de \texttt{deepeval}. Un objeto con
+  campos: \texttt{input} (la pregunta), \texttt{actual\_output} (lo que respondi\'o el sistema),
+  \texttt{expected\_output} (la respuesta gold) y \texttt{retrieval\_context} (los fragmentos de
+  texto que el sistema us\'o para responder). \\
+\textbf{\texttt{retrieval\_context}} & La lista de \emph{chunks} que el sistema de memoria
+  recuper\'o para contestar. En Hindsight son las memorias devueltas por \texttt{recall}.
+  Es lo que permite verificar si la respuesta tiene respaldo en la etiqueta. \\
+\textbf{\texttt{EvaluationDataset}} & Una colecci\'on de \texttt{LLMTestCase}. Es el equivalente
+  a nuestro \path{benchmark/pilot_v1.json}, pero en el formato que \texttt{deepeval} sabe correr. \\
+\textbf{M\'etrica} & Una funci\'on que recibe un \texttt{LLMTestCase} y devuelve un puntaje
+  $[0,1]$ + una raz\'on en texto. Cada m\'etrica tiene un \texttt{threshold} (umbral de
+  aprobaci\'on). \\
+\textbf{\texttt{GEval}} & M\'etrica \emph{configurable}: uno le da un criterio en lenguaje
+  natural (``la respuesta es correcta si transmite el mismo hecho agron\'omico\dots'') y
+  \texttt{deepeval} la convierte en un LLM-judge con cadena de razonamiento. Es el reemplazo
+  directo de \texttt{anthropic\_judge}. \\
+\textbf{Faithfulness} & ``Fidelidad'': mide si la \texttt{actual\_output} se sostiene \'unicamente
+  con lo que hay en el \texttt{retrieval\_context}. Castiga las alucinaciones. \\
+\textbf{Contextual Precision / Recall} & Miden la \emph{recuperaci\'on}: si los fragmentos
+  recuperados eran los pertinentes (\emph{precision}) y si se recuper\'o todo lo necesario
+  (\emph{recall}). Son la m\'etrica de ``cita verificable''. \\
+\textbf{Answer Relevancy} & Mide si la respuesta efectivamente contesta la pregunta (no se va
+  por las ramas). \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Paso 1 --- Instalar \texttt{deepeval}}
+
+Siguiendo las reglas del workspace (un \emph{venv} por sistema en \path{envs/<nombre>/},
+registrar en \path{logs/install_status.md}, tope de 30 min):
+
+\begin{lstlisting}[language=bash]
+cd /home/malezainia1/dev/paper1-memory-benchmark
+
+python3 -m venv envs/deepeval
+source envs/deepeval/bin/activate
+
+# instalar desde el clone local (o: pip install deepeval)
+pip install -e repos/deepeval
+
+deepeval --version          # smoke test: debe imprimir 4.0.2
+\end{lstlisting}
+
+\noindent Registrar en \path{logs/install_status.md}: \texttt{deepeval | s\'i | s\'i | s\'i
+(Anthropic, para el juez) | v4.0.2, venv en envs/deepeval}.
+
+\section{Paso 2 --- Configurar el modelo juez}
+
+\texttt{deepeval} necesita un LLM para correr \texttt{GEval} y las m\'etricas de fidelidad.
+Usamos Anthropic, el mismo proveedor que ya usa Hindsight. La \emph{key} ya existe en
+\path{configs/hindsight.env}.
+
+\begin{lstlisting}[language=Python]
+from deepeval.models import AnthropicModel
+
+def judge_model():
+    # lee la API key del mismo archivo que usa Hindsight
+    key = None
+    for line in open("configs/hindsight.env"):
+        if line.startswith("HINDSIGHT_API_LLM_API_KEY="):
+            key = line.split("=", 1)[1].strip()
+    return AnthropicModel(model="claude-haiku-4-5-20251001", api_key=key)
+\end{lstlisting}
+
+\noindent\textbf{Aviso de seguridad.} La key de Anthropic est\'a hoy en \emph{texto plano} en
+\path{configs/hindsight.env}, y el \texttt{README} del workspace indica que \path{configs/} se
+versiona. Antes de subir nada a un git remoto, mover la key a un \path{.env} en
+\path{.gitignore} o a una variable de entorno (\texttt{ANTHROPIC\_API\_KEY}, que
+\texttt{AnthropicModel} tambi\'en lee autom\'aticamente).
+
+\section{Paso 3 --- \texttt{collect}: respuestas de Hindsight con su contexto}
+
+El subcomando \texttt{collect} de \path{scripts/eval_benchmark.py} ya consulta \texttt{reflect}
+por cada pregunta y cachea la respuesta. \textbf{Falta un cambio}: hoy no guarda el
+\texttt{retrieval\_context}, y \texttt{deepeval} lo necesita para las m\'etricas de fidelidad y
+recuperaci\'on. Hay que pedirle a Hindsight tambi\'en las memorias que us\'o:
+
+\begin{lstlisting}[language=Python]
+# dentro del bucle de collect, junto al POST a /reflect:
+st_r, recall = api("POST", f"/v1/default/banks/{bank}/memories/recall",
+                   {"query": qa["question"]})
+# guardar el texto de cada memoria recuperada como retrieval_context
+ctx = [m.get("content", "") for m in recall.get("memories", [])] if st_r == 200 else []
+
+rows.append({
+    ...                              # campos que ya guarda hoy
+    "system_answer": ans,
+    "retrieval_context": ctx,        # <-- NUEVO: necesario para deepeval
+})
+\end{lstlisting}
+
+\noindent As\'i el \path{answers_*.json} queda autosuficiente: cachea la parte cara (las
+llamadas a Hindsight) una sola vez, y el juicio se puede re-correr gratis cuantas veces se quiera.
+
+\section{Paso 4 --- Construir el \texttt{EvaluationDataset}}
+
+Cada fila del \path{answers_*.json} se transforma en un \texttt{LLMTestCase}. El mapeo es directo:
+
+\begin{center}\small
+\begin{tabular}{ll}
+\toprule
+\textbf{Campo \texttt{LLMTestCase}} & \textbf{De d\'onde sale} \\
+\midrule
+\texttt{input}             & \texttt{question} --- la pregunta del gold set \\
+\texttt{actual\_output}    & \texttt{system\_answer} --- el \texttt{reflect} de Hindsight \\
+\texttt{expected\_output}  & \texttt{gold\_long} --- la respuesta de referencia \\
+\texttt{retrieval\_context}& \texttt{retrieval\_context} --- chunks del \texttt{recall} (Paso 3) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{lstlisting}[language=Python]
+import json
+from deepeval.dataset import EvaluationDataset
+from deepeval.test_case import LLMTestCase
+
+payload = json.load(open("benchmark/results/answers_pilot_v1_<ts>.json"))
+
+test_cases = []
+for r in payload["answers"]:
+    test_cases.append(LLMTestCase(
+        input=r["question"],
+        actual_output=r["system_answer"],
+        expected_output=r["gold_long"],
+        retrieval_context=r.get("retrieval_context", []),
+        # los tags permiten desagregar el reporte despues
+        tags=[r["category"], r["difficulty"], r["bank_id"]],
+    ))
+
+dataset = EvaluationDataset(test_cases=test_cases)
+\end{lstlisting}
+
+\section{Paso 5 --- Elegir las m\'etricas}
+\label{sec:metricas}
+
+Cada m\'etrica responde una pregunta distinta del paper. Recomendamos estas cuatro:
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{l X}
+\toprule
+\textbf{M\'etrica} & \textbf{Qu\'e pregunta del paper responde} \\
+\midrule
+\texttt{GEval} ``Correcci\'on agron\'omica'' & ¿La respuesta dice el mismo hecho que el gold?
+  Reemplaza a \texttt{anthropic\_judge}. Es la m\'etrica de \emph{accuracy}. \\
+\texttt{FaithfulnessMetric} & ¿La respuesta se sostiene con la etiqueta recuperada, o
+  alucin\'o? \textbf{M\'etrica central de Paper 1.} \\
+\texttt{ContextualPrecisionMetric} & ¿Hindsight recuper\'o el fragmento \emph{correcto} de la
+  etiqueta? Es la ``cita verificable''. \\
+\texttt{AnswerRelevancyMetric} & ¿La respuesta de verdad contesta la pregunta? \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{lstlisting}[language=Python]
+from deepeval.metrics import (
+    GEval, FaithfulnessMetric, ContextualPrecisionMetric, AnswerRelevancyMetric,
+)
+from deepeval.test_case import LLMTestCaseParams
+
+model = judge_model()   # del Paso 2
+
+# (1) Correccion agronomica: el criterio replica las reglas del AUTHORING_GUIDE
+correccion = GEval(
+    name="Correccion agronomica",
+    model=model,
+    evaluation_params=[
+        LLMTestCaseParams.INPUT,
+        LLMTestCaseParams.ACTUAL_OUTPUT,
+        LLMTestCaseParams.EXPECTED_OUTPUT,
+    ],
+    evaluation_steps=[
+        "Compara 'actual_output' con 'expected_output'.",
+        "Es CORRECTA si transmite el mismo hecho agronomico, aunque use otras palabras.",
+        "Es INCORRECTA si difiere el dato numerico, la unidad, el cultivo, la maleza o la conclusion.",
+        "Las unidades deben coincidir verbatim (no aceptar L/ha si el gold dice cc/ha).",
+        "Para preguntas de rechazo, acierta solo si tambien indica que el dato no esta en la etiqueta.",
+    ],
+    threshold=0.7,
+)
+
+# (2) Fidelidad / (3) Precision de recuperacion / (4) Relevancia
+fidelidad   = FaithfulnessMetric(model=model, threshold=0.7)
+precision   = ContextualPrecisionMetric(model=model, threshold=0.7)
+relevancia  = AnswerRelevancyMetric(model=model, threshold=0.7)
+
+metrics = [correccion, fidelidad, precision, relevancia]
+\end{lstlisting}
+
+\noindent\textbf{Sobre las preguntas \texttt{refusal} (L3).} La etiqueta \emph{no} contiene el
+dato y el sistema debe decirlo. \texttt{FaithfulnessMetric} y \texttt{ContextualPrecisionMetric}
+no aplican bien ah\'i (no hay contexto que recuperar). Conviene correr esos casos por separado,
+solo con la \texttt{GEval} de correcci\'on: ya tiene un paso que premia el rechazo expl\'icito.
+
+\section{Paso 6 --- Correr \texttt{evaluate()} y leer el reporte}
+
+\begin{lstlisting}[language=Python]
+from deepeval import evaluate
+
+resultado = evaluate(test_cases=dataset.test_cases, metrics=metrics)
+\end{lstlisting}
+
+\noindent \texttt{evaluate()} corre cada m\'etrica sobre cada caso, imprime una tabla con
+puntaje + raz\'on por caso, y devuelve un objeto con el agregado. Lo importante para Paper 1:
+
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+  \item \textbf{No reportar solo el promedio global.} Igual que con el juez actual, desagregar
+        por \texttt{category} y \texttt{difficulty} (de ah\'i los \texttt{tags} del Paso 4):
+        una \emph{accuracy} baja en \texttt{dose} o \texttt{carencia} es un bloqueante
+        agron\'omico aunque el promedio se vea bien.
+  \item \textbf{Guardar el JSON de resultados} en \path{benchmark/results/}, con el mismo
+        patr\'on de nombre que usa hoy \path{eval_benchmark.py}
+        (\texttt{results\_pilot\_v1\_deepeval\_<ts>.json}).
+  \item \textbf{Calibrar antes de confiar.} Correr primero sobre el subset de $\sim$20 preguntas
+        ya corregidas a mano y verificar que el veredicto de \texttt{deepeval} coincide
+        ($\geq 0.90$ de acuerdo) antes de correr las 183.
+\end{itemize}
+
+\section{Paso 7 --- Repetir para los dem\'as sistemas de memoria}
+
+Aqu\'i est\'a el porqu\'e de todo esto. Para evaluar MemPalace, PageIndex, Graphiti, etc., lo
+\'unico que cambia es el \textbf{Paso 3}: c\'omo se obtiene \texttt{actual\_output} y
+\texttt{retrieval\_context} de \emph{ese} sistema. Los pasos 4--6 son id\'enticos. El resultado
+es una tabla comparable: misma 183 preguntas, mismas 4 m\'etricas, mismos umbrales, para todos
+los sistemas. Esa tabla \emph{es} el resultado de Paper 1.
+
+\begin{center}\small
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Sistema} & \textbf{Correcci\'on} & \textbf{Fidelidad} & \textbf{Precisi\'on rec.} & \textbf{Relevancia} \\
+\midrule
+Hindsight (a vencer) & --- & --- & --- & --- \\
+MemPalace            & --- & --- & --- & --- \\
+PageIndex            & --- & --- & --- & --- \\
+\dots                & & & & \\
+TrustGraph (control) & --- & --- & --- & --- \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section*{Resumen del flujo}
+
+\begin{enumerate}[leftmargin=*,itemsep=1pt]
+  \item Instalar \texttt{deepeval} en \path{envs/deepeval}; registrar en \path{logs/install_status.md}.
+  \item Configurar \texttt{AnthropicModel} como juez (y sacar la API key del archivo versionado).
+  \item Extender \texttt{collect} para que cachee tambi\'en el \texttt{retrieval\_context}.
+  \item Mapear \path{answers_*.json} $\rightarrow$ \texttt{EvaluationDataset} de \texttt{LLMTestCase}.
+  \item Definir las 4 m\'etricas (\texttt{GEval} + fidelidad + precisi\'on + relevancia).
+  \item Correr \texttt{evaluate()}; calibrar contra el subset manual; reportar desagregado.
+  \item Repetir 3--6 para cada sistema de memoria; armar la tabla comparativa.
+\end{enumerate}
+
+\vfill
+\noindent\footnotesize\textit{Referencias: \path{tutorial_hindsight.tex} (instalaci\'on e
+ingesta) · \path{scripts/eval_benchmark.py} (pipeline collect/judge actual) ·
+\path{benchmark/AUTHORING_GUIDE.md} (categor\'ias y reglas del gold set) ·
+\url{https://deepeval.com/docs} (documentaci\'on de \texttt{deepeval}).}
+
+\end{document}

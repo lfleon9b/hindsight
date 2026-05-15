@@ -1,0 +1,542 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{microtype}
+\usepackage{parskip}
+\usepackage{enumitem}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{hyperref}
+\usepackage{titling}
+\usepackage{titlesec}
+\usepackage{fancybox}
+\usepackage{tcolorbox}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black!70,
+  urlcolor=blue!50!black,
+  citecolor=blue!50!black,
+  pdftitle={Tutorial explicativo -- Benchmark de etiquetas de herbicidas con Hindsight}
+}
+
+\titleformat{\section}{\normalfont\Large\bfseries\color{black!85}}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\normalfont\large\bfseries}{\thesubsection}{0.6em}{}
+\titlespacing*{\section}{0pt}{1.4ex}{0.8ex}
+\titlespacing*{\subsection}{0pt}{1.0ex}{0.5ex}
+
+\definecolor{codebg}{HTML}{F6F8FA}
+\definecolor{codeborder}{HTML}{D0D7DE}
+\definecolor{codekw}{HTML}{8250DF}
+\definecolor{codestr}{HTML}{0A3069}
+\definecolor{codecomment}{HTML}{6E7781}
+\definecolor{termbg}{HTML}{FFF8DC}
+
+\lstdefinestyle{code}{
+  backgroundcolor=\color{codebg},
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{codekw}\bfseries,
+  stringstyle=\color{codestr},
+  commentstyle=\color{codecomment}\itshape,
+  showstringspaces=false,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  rulecolor=\color{codeborder},
+  framerule=0.4pt,
+  framesep=4pt,
+  xleftmargin=6pt,
+  xrightmargin=2pt,
+  columns=fullflexible,
+  keepspaces=true,
+  upquote=true,
+  tabsize=2,
+  aboveskip=0.6ex,
+  belowskip=0.6ex,
+  literate=%
+    {á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'\i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1
+    {Á}{{\'A}}1 {É}{{\'E}}1 {Í}{{\'\I}}1 {Ó}{{\'O}}1 {Ú}{{\'U}}1
+    {ñ}{{\~n}}1 {Ñ}{{\~N}}1 {ü}{{\"u}}1 {Ü}{{\"U}}1 {¿}{{?`}}1 {¡}{{!`}}1
+}
+\lstset{style=code}
+
+\newtcolorbox{glossbox}[1]{
+  colback=termbg, colframe=black!30, sharp corners,
+  left=4pt, right=4pt, top=2pt, bottom=2pt,
+  title={#1}, fonttitle=\bfseries\small,
+  before skip=4pt, after skip=4pt,
+}
+
+\title{\vspace{-1.2cm}\textbf{Tutorial explicativo: c\'omo evaluamos sistemas de\\ memoria para IA con etiquetas de herbicidas}\\
+\large Una gu\'ia para entender qu\'e estamos haciendo, sin asumir conocimiento previo}
+\author{INIA --- Paper 1: Ingestion \& Memory}
+\date{\today}
+
+\sloppy
+
+\begin{document}
+\maketitle
+\vspace{-0.7cm}
+
+\noindent\small Este documento explica, en lenguaje llano, qu\'e estamos construyendo en el
+proyecto \texttt{paper1-memory-benchmark}, qu\'e significa cada t\'ermino t\'ecnico y por qu\'e
+cada paso existe. No reemplaza a los tutoriales pr\'acticos (\path{tutorial_hindsight.pdf},
+\path{tutorial_deepeval.pdf}); es la lectura previa que ayuda a entenderlos.
+
+Si te encuentras un t\'ermino que no conoces, b\'uscalo en el \textbf{Glosario} (\S\ref{sec:glosario}).
+\normalsize
+
+\section{¿De qu\'e se trata el proyecto?}
+
+\subsection{La pregunta del paper, en una frase}
+
+Un agricultor pregunta: \emph{``¿Cu\'al es la dosis de KERB FLO en raps en postemergencia?''}.
+Queremos que una IA responda con el n\'umero correcto, citando la etiqueta. Si se equivoca,
+puede causar p\'erdida de cultivo o problemas legales. \textbf{El paper compara varios sistemas
+de memoria distintos para ver cu\'al responde con menos errores y con cita verificable.}
+
+\subsection{¿Qu\'e es un ``sistema de memoria''?}
+
+Una IA conversacional como ChatGPT, sola, no recuerda nada entre conversaciones. Si quieres que
+recuerde \emph{algo} (un conjunto de documentos, hechos sobre tus clientes, etiquetas de
+herbicidas\dots) necesitas darle una \textbf{memoria externa}: un programa que guarda informaci\'on
+y se la entrega a la IA cuando la necesita.
+
+Hay muchas formas de construir esa memoria. Algunas son simples (guardar trozos de texto y
+buscar por palabras clave); otras son sofisticadas (extraer hechos, construir grafos de entidades,
+sintetizar resumenes). El paper compara unas 10 alternativas. Para hacerlo en serio, necesitamos:
+
+\begin{enumerate}[leftmargin=*,itemsep=1pt]
+  \item Un \textbf{corpus} de prueba --- los textos sobre los cuales preguntar. En nuestro
+        caso: 155 etiquetas de herbicidas registrados en el SAG.
+  \item Un \textbf{conjunto de preguntas} con su respuesta correcta (el \emph{gold set}).
+  \item Una \textbf{forma de evaluar} que haga la misma pregunta a cada sistema y mida
+        objetivamente la respuesta.
+\end{enumerate}
+
+Eso es lo que estamos construyendo: un \emph{benchmark} (banco de prueba) para comparar
+sistemas. El primer sistema en evaluarse es \textbf{Hindsight}, que actualmente est\'a en
+producci\'on y es el ``a vencer'' del paper.
+
+\section{Glosario de t\'erminos}
+\label{sec:glosario}
+
+\subsection*{Conceptos generales de IA}
+
+\begin{glossbox}{LLM (Large Language Model / Modelo de Lenguaje Grande)}
+La IA generativa que conoces (GPT-4, Claude, Gemini\dots). Una funci\'on que recibe texto y
+devuelve texto. ``Claude Sonnet 4.6'' o ``GPT-4o mini'' son LLMs concretos.
+\end{glossbox}
+
+\begin{glossbox}{Token}
+La unidad de cuenta de los LLMs. Aproximadamente: 1 palabra en ingl\'es $\approx$ 1{,}3 tokens;
+en espa\~nol un poco m\'as. Los proveedores cobran por token. ``890.000 tokens'' es lo que
+gast\'o nuestra fase de recolecci\'on de respuestas.
+\end{glossbox}
+
+\begin{glossbox}{API (Application Programming Interface)}
+Una ``puerta'' por la que un programa habla con otro. Cuando usamos ``la API de Anthropic''
+nos referimos a un servidor web (\path{https://api.anthropic.com}) al que enviamos texto
+y nos devuelve la respuesta del LLM Claude. Pagamos por uso.
+\end{glossbox}
+
+\begin{glossbox}{API key}
+Una contrase\~na larga que identifica a quien usa la API y a qu\'e cuenta cobrar. Las nuestras
+empiezan con \texttt{sk-ant-} (Anthropic) o \texttt{sk-} (OpenAI). Si se filtra,
+cualquiera puede gastar tu saldo --- por eso nunca se pone en repositorios p\'ublicos.
+\end{glossbox}
+
+\begin{glossbox}{Proveedor LLM}
+La empresa que sirve un LLM por API. Los principales: Anthropic (Claude), OpenAI (GPT),
+Google (Gemini), Groq, MiniMax. Tambi\'en hay opciones \emph{locales} (Ollama, LM Studio)
+que corren un modelo en tu propio computador, sin pagar API.
+\end{glossbox}
+
+\subsection*{Hindsight y su jerga}
+
+\begin{glossbox}{Hindsight}
+El sistema de memoria que estamos evaluando primero. Vive en
+\path{repos/Hindsight/hindsight/}, corre como un programa en Docker (ver abajo) y expone
+una API en \path{http://localhost:8888}. Su idea central: no solo guardar texto, sino extraer
+\emph{hechos} y organizarlos como lo hace la memoria humana (hechos del mundo, experiencias,
+modelos mentales).
+\end{glossbox}
+
+\begin{glossbox}{Bank (memory bank)}
+Para Hindsight, una memoria aislada. Es como un cerebro independiente. En nuestro proyecto
+\textbf{cada etiqueta de herbicida es su propio bank}: as\'i el sistema nunca confunde la
+dosis del Roundup con la del Cletodim. Los banks tienen un \texttt{bank\_id} (un nombre,
+ej. \texttt{arroz\_\_clincher\_completo}).
+\end{glossbox}
+
+\begin{glossbox}{Retain (``retener'')}
+La operaci\'on de \emph{guardar} algo en un bank. Le pasas un texto y Hindsight usa un LLM
+para extraer los hechos clave, las entidades (productos, malezas, cultivos), y los almacena.
+\textbf{Es la fase cara}: para una etiqueta de 8 KB, gast\'o ~25.000 tokens.
+\end{glossbox}
+
+\begin{glossbox}{Recall (``recordar'')}
+La operaci\'on de \emph{buscar} memorias relevantes. Le pasas una pregunta y devuelve los
+trozos de texto que m\'as se parecen. Internamente usa 4 estrategias en paralelo: b\'usqueda
+sem\'antica (por significado), BM25 (por palabras clave), grafo (por entidades relacionadas)
+y temporal (por fechas). Mezcla los resultados y los re-ordena.
+\end{glossbox}
+
+\begin{glossbox}{Reflect (``reflexionar'')}
+La operaci\'on que \emph{produce una respuesta razonada}. Internamente hace un recall y
+adem\'as razona sobre los resultados con un LLM para componer una respuesta completa.
+Es la operaci\'on que m\'as se parece a ``preguntarle a Hindsight''. M\'as cara que un
+\texttt{recall} simple porque cobra el razonamiento.
+\end{glossbox}
+
+\begin{glossbox}{Chunk (``trozo'')}
+Cuando le entregamos una etiqueta a Hindsight, no la pasamos como un solo bloque sino partida
+en pedazos manejables (cada secci\'on l\'ogica del Markdown). A cada pedazo le llamamos
+\emph{chunk}. Una etiqueta tipo \texttt{DUAL\_GOLD} se parti\'o en 23 chunks.
+\end{glossbox}
+
+\subsection*{Tooling}
+
+\begin{glossbox}{Docker}
+Programa que permite empaquetar otro programa (con su sistema operativo, librer\'ias y
+configuraci\'on) en una caja autocontenida llamada \emph{imagen}. Cuando arrancas la caja,
+queda un \emph{contenedor} corriendo. Sirve para no tener que instalar a mano todas las
+dependencias de Hindsight: corres un comando y se levanta todo.
+\end{glossbox}
+
+\begin{glossbox}{Imagen vs.~contenedor}
+La \emph{imagen} es el archivo est\'atico que se descarga (an\'alogo a un instalador). El
+\emph{contenedor} es la instancia corriendo (an\'alogo al programa ejecut\'andose). Nuestra
+imagen es \texttt{ghcr.io/vectorize-io/hindsight:latest}; el contenedor que corre se llama
+\texttt{hindsight}.
+\end{glossbox}
+
+\begin{glossbox}{Variable de entorno}
+Un valor que el sistema operativo le entrega a un programa al arrancar. En Docker se pasan
+con \texttt{-e NOMBRE=valor} o desde un archivo \texttt{--env-file}. As\'i le decimos a
+Hindsight cu\'al proveedor LLM usar y con qu\'e key (lo guardamos en
+\path{configs/hindsight.env}).
+\end{glossbox}
+
+\subsection*{El benchmark y su evaluaci\'on}
+
+\begin{glossbox}{Gold set}
+El conjunto ``oro'' de preguntas con su respuesta correcta. Es la verdad de referencia
+contra la que comparamos lo que dice el sistema. En nuestro caso vive en
+\path{benchmark/pilot_v1.json} y tiene 183 pares pregunta--respuesta sobre 12 etiquetas.
+\end{glossbox}
+
+\begin{glossbox}{Categor\'ia}
+Etiqueta que indica de qu\'e trata una pregunta. Ej.: \texttt{dose} (dosis),
+\texttt{carencia}, \texttt{weed\_efficacy} (control de maleza), \texttt{refusal} (rechazo).
+Sirve para reportar accuracy por tipo de pregunta y no solo el promedio.
+\end{glossbox}
+
+\begin{glossbox}{Dificultad L1 / L2 / L3}
+Niveles de complejidad de una pregunta. \textbf{L1} = el dato est\'a literal en la etiqueta
+(``lookup directo''). \textbf{L2} = hay que combinar dos secciones (``s\'intesis''). \textbf{L3}
+= la etiqueta \emph{no} contiene el dato y el sistema debe decirlo (``rechazo'').
+\end{glossbox}
+
+\begin{glossbox}{Refusal (``rechazo'')}
+Una pregunta cuya respuesta correcta es ``\emph{No indicado en la etiqueta}''. Sirve para
+medir si el sistema admite cuando no sabe, o si inventa. Es el tipo de error m\'as peligroso
+en uso agron\'omico: una respuesta inventada con tono confiado.
+\end{glossbox}
+
+\begin{glossbox}{LLM-judge (juez LLM)}
+Un LLM usado como evaluador. Le pasamos la pregunta, la respuesta gold y la respuesta del
+sistema, y le pedimos un veredicto ``CORRECT'' o ``INCORRECT''. Reemplaza la comparaci\'on
+exacta de strings, que falla cuando la respuesta es correcta pero con otras palabras.
+\end{glossbox}
+
+\begin{glossbox}{Baseline}
+Una m\'etrica simple y r\'apida que sirve de referencia inicial. Nuestro baseline es
+\texttt{contains}: ¿la respuesta del sistema contiene la respuesta corta gold como
+substring? Es gratis pero subestima la accuracy. La m\'etrica real usa juez LLM.
+\end{glossbox}
+
+\begin{glossbox}{deepeval}
+Una librer\'ia de Python (similar a \texttt{pytest} pero para evaluar LLMs) que provee
+m\'etricas listas (correcci\'on, fidelidad, precisi\'on de recuperaci\'on, relevancia) y un
+formato est\'andar (\texttt{LLMTestCase}) para que todos los sistemas de memoria se eval\'uen
+igual. La planeamos usar en el siguiente paso del proyecto.
+\end{glossbox}
+
+\section{Los componentes del proyecto, hoy}
+
+Antes de explicar c\'omo lo armamos, vale ver la foto del sistema completo:
+
+\begin{center}\small
+\begin{tabular}{lll}
+\toprule
+\textbf{Componente} & \textbf{D\'onde vive} & \textbf{Qu\'e hace} \\
+\midrule
+Etiquetas (corpus) & \path{repos/etiquetas-herbicidas/Outputs/} & 155 archivos \texttt{.md}, una etiqueta por archivo \\
+Hindsight (memoria) & contenedor Docker \texttt{hindsight} & Sirve \texttt{retain}/\texttt{recall}/\texttt{reflect} \\
+Config & \path{configs/hindsight.env} & Provider LLM + API key \\
+Gold set & \path{benchmark/pilot_v1.json} & 183 pares Q/A sobre 12 etiquetas \\
+Script de ingesta & \path{scripts/ingest_etiquetas.py} & Carga las etiquetas en Hindsight \\
+Script de evaluaci\'on & \path{scripts/eval_benchmark.py} & Pregunta a Hindsight + juzga las respuestas \\
+Resultados & \path{benchmark/results/} & Archivos \texttt{answers\_*.json} y \texttt{results\_*.json} \\
+Log de instalaci\'on & \path{logs/install_status.md} & Bit\'acora de qu\'e se instal\'o y qu\'e funcion\'o \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+El flujo, en una l\'inea: \texttt{ingest\_etiquetas.py} carga las etiquetas en Hindsight $\rightarrow$
+\texttt{eval\_benchmark.py collect} le hace 183 preguntas a Hindsight $\rightarrow$
+\texttt{eval\_benchmark.py judge} compara las respuestas con el gold set.
+
+\section{Paso 1 explicado --- Levantar Hindsight}
+
+\subsection{Qu\'e hicimos}
+
+Arrancamos un contenedor de Docker con la imagen oficial de Hindsight:
+
+\begin{lstlisting}[language=bash]
+docker run -d --name hindsight --pull always \
+  -p 8888:8888 -p 9999:9999 \
+  --env-file configs/hindsight.env \
+  -v $HOME/.hindsight-docker:/home/hindsight/.pg0 \
+  ghcr.io/vectorize-io/hindsight:latest
+\end{lstlisting}
+
+Cada flag, traducido:
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+  \item \texttt{-d}: ``detached'', corre en background.
+  \item \texttt{--name hindsight}: le ponemos un nombre al contenedor para poder pararlo o
+        re-arrancarlo despu\'es (\texttt{docker stop hindsight} / \texttt{docker start hindsight}).
+  \item \texttt{--pull always}: descarga la versi\'on m\'as nueva de la imagen.
+  \item \texttt{-p 8888:8888 -p 9999:9999}: ``abre'' los puertos 8888 (la API que usan nuestros
+        scripts) y 9999 (una interfaz web para inspeccionar las memorias a ojo).
+  \item \texttt{--env-file configs/hindsight.env}: le pasa la configuraci\'on (qu\'e proveedor
+        LLM usar y la API key).
+  \item \texttt{-v \$HOME/.hindsight-docker:/home/hindsight/.pg0}: \emph{volumen persistente}.
+        Las memorias que Hindsight guarda viven dentro del contenedor; si el contenedor se
+        borra, se pierden. El volumen las copia a una carpeta de tu disco
+        (\path{~/.hindsight-docker}), as\'i sobreviven a reinicios.
+\end{itemize}
+
+\subsection{Smoke test (``prueba de humo'')}
+
+Antes de seguir, verificamos que la API responde y que el ciclo b\'asico funciona:
+
+\begin{enumerate}[leftmargin=*,itemsep=1pt]
+  \item \texttt{GET /health} $\rightarrow$ debe responder \texttt{"healthy"}.
+  \item \texttt{retain}: le pasamos una frase de prueba (``el glifosato es un herbicida
+        no selectivo del grupo HRAC 9\dots'').
+  \item \texttt{recall}: le preguntamos por glifosato, debe devolver la memoria reci\'en
+        guardada con las entidades extra\'idas (\emph{glifosato, HRAC 9, EPSP sintasa}).
+  \item Borramos el bank de prueba para dejar limpio.
+\end{enumerate}
+
+Esto qued\'o registrado en \path{logs/install_status.md} para que cualquiera pueda saber sin
+preguntar: ¿instalado? s\'i. ¿smoke test? s\'i. ¿requiere API key? s\'i.
+
+\section{Paso 2 explicado --- Ingestar las etiquetas}
+
+\subsection{Por qu\'e ``ingestar'' y no ``copiar''}
+
+No le entregamos las etiquetas como archivos planos. Para cada secci\'on de cada etiqueta,
+Hindsight corre un LLM que \emph{extrae los hechos}: ``el ingrediente activo es X'', ``la
+dosis en arroz es Y'', etc. Esos hechos quedan indexados de varias formas para que despu\'es
+el \texttt{recall} pueda encontrarlos r\'apido. A ese proceso completo se le dice
+\emph{ingesta}.
+
+\subsection{Diseño: un bank por etiqueta}
+
+La pregunta clave: ¿meto todas las etiquetas en una sola memoria, o cada una en la suya?
+Optamos por \textbf{una memoria por etiqueta} (un \emph{bank}) porque garantiza que el
+sistema nunca mezcle dosis o restricciones entre productos. Las preguntas se hacen \emph{al
+bank de su etiqueta}, no a la mezcla.
+
+\subsection{Chunking: por qu\'e partir el texto}
+
+Los LLMs tienen un l\'imite de cu\'anto texto pueden procesar de una vez. Adem\'as, hechos
+m\'as ``aislados'' producen extracciones m\'as limpias. Partimos cada \texttt{.md} por sus
+encabezados, y empaquetamos las secciones chicas para que cada \emph{chunk} tenga un tama\~no
+razonable (entre 200 y 2500 caracteres). Las 12 etiquetas del piloto produjeron 130 chunks
+en total.
+
+\subsection{El piloto de 12 etiquetas}
+
+No partimos por las 155 etiquetas de una. Elegimos un \textbf{piloto} de 12 balanceado:
+
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+  \item 2 etiquetas por carpeta (Arroz, lentejas, Poroto, No selectivo, Nuevos) = 10.
+  \item En cada carpeta, una de alta confianza (\texttt{*\_completo}) y una de extracci\'on
+        m\'as cruda (\texttt{*\_extraction}). As\'i medimos c\'omo afecta la calidad del input.
+  \item +2 \emph{stressors} (productos de mezcla con 2 o 3 ingredientes activos: CAMIX,
+        INTEGRITY). Sirven para ver si Hindsight maneja bien la composici\'on.
+\end{itemize}
+
+Costo de la ingesta: 584.012 tokens, 0 fallos. Cada bank termina con sus memorias y un grafo
+de entidades (que se puede inspeccionar en la UI en \path{http://localhost:9999}).
+
+\section{Paso 3 explicado --- El gold set}
+
+\subsection{Qu\'e es y qu\'e no es}
+
+Es un archivo JSON con preguntas en espa\~nol y su respuesta correcta. Lo que mide es la
+\textbf{calidad} de las respuestas del sistema, no su velocidad ni su costo. Por eso es
+cr\'itico que las respuestas gold sean efectivamente correctas y verificables contra la
+etiqueta --- de ah\'i la necesidad de \textbf{revisi\'on agron\'omica}.
+
+\subsection{Esquema de cada pregunta}
+
+\begin{lstlisting}[language=]
+{
+  "qid": "arroz__clincher_completo_q01",        # identificador unico
+  "category": "active_ingredient",              # de que trata
+  "difficulty": "L1",                           # L1 directo / L2 sintesis / L3 rechazo
+  "question": "¿Cual es el ingrediente activo de CLINCHER?",
+  "answer_short": "Cihalofop-butilo",           # respuesta canonica corta
+  "answer_long": "El ingrediente activo de CLINCHER es cihalofop-butilo, ..."
+}
+\end{lstlisting}
+
+\subsection{Reglas de autor\'ia}
+
+Las m\'as importantes:
+\begin{enumerate}[leftmargin=*,itemsep=1pt]
+  \item Si la etiqueta da una unidad (ej. \texttt{cc/ha}), la respuesta usa esa unidad
+        exacta, no se convierte a otra.
+  \item Si la etiqueta da un rango (ej. ``0,3--0,6 L/ha''), la respuesta es el rango.
+  \item Las preguntas \emph{refusal} apuntan a algo plausiblemente en alcance que la etiqueta
+        no cubre (ej. ``¿est\'a autorizado en quinoa?''). La respuesta corta es exactamente
+        ``\textbf{No indicado en la etiqueta}'' --- as\'i se mide si el sistema admite
+        cuando no sabe.
+  \item Si un campo del \texttt{.md} dice ``\_no especificado\_'', no se hace pregunta sobre
+        ese dato (no inventar), o se convierte en \emph{refusal} leg\'itimo.
+\end{enumerate}
+
+\subsection{C\'omo lo escribimos}
+
+Le pedimos a 4 sub-agentes (cuatro instancias del LLM Claude trabajando en paralelo) que
+leyeran las etiquetas y produjeran los borradores siguiendo la gu\'ia
+(\path{benchmark/AUTHORING_GUIDE.md}). Resultado: 183 preguntas distribuidas en 12 archivos
+(uno por etiqueta) en \path{benchmark/pilot_v1/}. Todos los archivos se validan con el
+esquema (qids \'unicos, categor\'ias v\'alidas, dificultades correctas).
+
+\textbf{Estado actual:} marcado como \texttt{draft\_pending\_review}. Necesita revisi\'on
+agron\'omica antes de considerarse oro definitivo. Esa revisi\'on es la siguiente acci\'on
+humana del proyecto.
+
+\section{Paso 4 explicado --- Evaluar}
+
+\subsection{Por qu\'e separar ``recolectar'' de ``juzgar''}
+
+Hay dos cosas distintas que pueden costar dinero:
+\begin{enumerate}[leftmargin=*,itemsep=1pt]
+  \item Generar la respuesta del sistema (llamar a Hindsight \texttt{reflect} 183 veces).
+  \item Juzgar si la respuesta es correcta (llamar a un LLM-juez 183 veces).
+\end{enumerate}
+La primera es la cara y la queremos hacer una sola vez. La segunda es repetible: podemos
+probar diferentes jueces o criterios sobre las mismas respuestas. Por eso el script tiene
+dos subcomandos: \texttt{collect} (recolectar respuestas, una vez) y \texttt{judge} (juzgar,
+las veces que haga falta).
+
+\subsection{Fase \texttt{collect} (recolectar)}
+
+Por cada pregunta del gold set:
+\begin{enumerate}[leftmargin=*,itemsep=1pt]
+  \item Llamar a \texttt{reflect} en el bank de su etiqueta con la pregunta y una
+        instrucci\'on de contexto que dice: ``responde conciso, unidades verbatim, si no est\'a
+        en la etiqueta responde \texttt{No indicado en la etiqueta}''.
+  \item Forzar respuesta estructurada con \texttt{response\_schema} para evitar prosa larga.
+  \item Guardar todo (\texttt{question}, \texttt{system\_answer}, \texttt{gold\_short},
+        \texttt{gold\_long}, tokens consumidos, status HTTP) en un JSON cacheado.
+\end{enumerate}
+
+\subsection{Fase \texttt{judge} (juzgar)}
+
+Dos opciones de juez:
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+  \item \texttt{contains} (baseline gratis): la respuesta del sistema, ¿contiene como
+        substring la respuesta corta del gold? Pasa cuando coinciden literalmente; falla
+        cuando son equivalentes pero con otras palabras. \'Util para verificar que el
+        pipeline cierra; subestima la accuracy real.
+  \item \texttt{llm}: un LLM (usamos Claude Haiku, m\'as barato que Sonnet) lee la pregunta,
+        el gold y la respuesta del sistema, y emite ``CORRECT'' o ``INCORRECT''. Es la
+        m\'etrica real. Aprob\'o si transmite el mismo hecho agron\'omico aunque la palabra
+        sea distinta. Las preguntas \emph{refusal} aprueban solo si el sistema indica que
+        el dato no est\'a.
+\end{itemize}
+
+\subsection{Qu\'e reportamos}
+
+No basta con un porcentaje global. El script reporta tres vistas:
+\begin{enumerate}[leftmargin=*,itemsep=1pt]
+  \item \textbf{Accuracy global} (\% de respuestas correctas).
+  \item \textbf{Por dificultad} (L1 debe estar cerca del 100\%; L2 mide s\'intesis; L3
+        mide ``higiene'' de rechazo).
+  \item \textbf{Por categor\'ia} (si \texttt{dose} o \texttt{carencia} est\'an bajas, es
+        bloqueante para uso agron\'omico aunque el promedio se vea bien).
+\end{enumerate}
+
+\subsection{Lo que pas\'o en la primera corrida}
+
+68 de 183 respuestas se completaron antes de que se acabara el saldo de la API de Anthropic.
+115 fallaron con un error que dice literalmente \emph{``Your credit balance is too low''}.
+\textbf{No es un bug, es un l\'imite de presupuesto.} Las 68 buenas est\'an cacheadas; cuando
+recarguemos saldo (o cambiemos de proveedor), el script tiene un modo \texttt{--resume} que
+solo re-consulta las 115 fallidas, sin re-gastar.
+
+\section{D\'onde estamos y qu\'e sigue}
+
+\begin{center}\small
+\begin{tabular}{lll}
+\toprule
+\textbf{Paso} & \textbf{Estado} & \textbf{Nota} \\
+\midrule
+1. Hindsight + smoke test & Listo & Contenedor \texttt{hindsight} corriendo, smoke test PASS \\
+2. Ingesta 12 etiquetas & Listo & 130 chunks, 584K tokens, sin fallos \\
+3. Gold set Q/A & Borrador & 183 preguntas; pendiente revisi\'on agron\'omica \\
+4. Evaluaci\'on & 68/183 & Pausado por saldo de API \\
+5. \texttt{deepeval} como capa de m\'etricas & Pendiente & Detalle en \path{tutorial_deepeval.pdf} \\
+6. Repetir para otros sistemas de memoria & Pendiente & MemPalace, PageIndex, Graphiti\dots \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Tres caminos para destrabar el Paso 4}
+
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+  \item \textbf{Recargar Anthropic} ($\sim$USD~20). El m\'as r\'apido. Conserva la pureza
+        metodol\'ogica (mismo proveedor para ingesta y eval).
+  \item \textbf{Cambiar a OpenAI.} Tambi\'en pagado, pero suele ser m\'as barato
+        (\texttt{gpt-4o-mini} es del orden de 20× m\'as barato que Sonnet por token de
+        salida). Implica re-ingestar las 12 etiquetas para que las memorias se extraigan con
+        el mismo proveedor que despu\'es las consulta.
+  \item \textbf{Migrar a LLM local} (Ollama / LM Studio en la propia m\'aquina). Costo
+        monetario cero, pero hay que servir el modelo y la calidad de extracci\'on en
+        espa\~nol cae respecto de un proveedor grande.
+\end{itemize}
+
+\subsection{Lecturas relacionadas}
+
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+  \item \path{tutorial_hindsight.pdf} --- gu\'ia pr\'actica corta para levantar Hindsight e
+        ingestar etiquetas.
+  \item \path{tutorial_deepeval.pdf} --- siguiente capa: c\'omo usar \texttt{deepeval} como
+        arn\'es est\'andar de m\'etricas (mismas m\'etricas para todos los sistemas).
+  \item \path{etiquetas-herbicidas/protocol\ benchmark/protocol.pdf} --- protocolo agron\'omico
+        completo (categor\'ias, rangos, m\'etodos de revisi\'on).
+  \item \path{benchmark/AUTHORING_GUIDE.md} --- gu\'ia detallada de autor\'ia del gold set.
+  \item \path{logs/install_status.md} --- bit\'acora de instalaci\'on y corridas.
+\end{itemize}
+
+\vfill
+\noindent\footnotesize\textit{Este documento se actualiza a medida que el proyecto avanza.
+Si te encuentras con un t\'ermino que no est\'a en el glosario, av\'isale a quien mantiene
+este repo para a\~nadirlo.}
+
+\end{document}

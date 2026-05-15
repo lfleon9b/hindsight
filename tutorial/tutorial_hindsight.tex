@@ -1,0 +1,302 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{microtype}
+\usepackage{parskip}
+\usepackage{enumitem}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{hyperref}
+\usepackage{titling}
+\usepackage{titlesec}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black!70,
+  urlcolor=blue!50!black,
+  citecolor=blue!50!black,
+  pdftitle={Tutorial -- Hindsight para el benchmark de etiquetas de herbicidas}
+}
+
+\titleformat{\section}{\normalfont\large\bfseries}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\normalfont\normalsize\bfseries}{\thesubsection}{0.6em}{}
+\titlespacing*{\section}{0pt}{1.1ex}{0.6ex}
+\titlespacing*{\subsection}{0pt}{0.9ex}{0.4ex}
+
+\definecolor{codebg}{HTML}{F6F8FA}
+\definecolor{codeborder}{HTML}{D0D7DE}
+\definecolor{codekw}{HTML}{8250DF}
+\definecolor{codestr}{HTML}{0A3069}
+\definecolor{codecomment}{HTML}{6E7781}
+
+\lstdefinestyle{code}{
+  backgroundcolor=\color{codebg},
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{codekw}\bfseries,
+  stringstyle=\color{codestr},
+  commentstyle=\color{codecomment}\itshape,
+  showstringspaces=false,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  rulecolor=\color{codeborder},
+  framerule=0.4pt,
+  framesep=4pt,
+  xleftmargin=6pt,
+  xrightmargin=2pt,
+  columns=fullflexible,
+  keepspaces=true,
+  upquote=true,
+  tabsize=2,
+  aboveskip=0.6ex,
+  belowskip=0.6ex,
+  literate=%
+    {á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'\i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1
+    {Á}{{\'A}}1 {É}{{\'E}}1 {Í}{{\'\I}}1 {Ó}{{\'O}}1 {Ú}{{\'U}}1
+    {ñ}{{\~n}}1 {Ñ}{{\~N}}1 {ü}{{\"u}}1 {Ü}{{\"U}}1 {¿}{{?`}}1 {¡}{{!`}}1
+}
+\lstset{style=code}
+
+\title{\vspace{-1.2cm}\textbf{Tutorial: usar Hindsight con el lote de etiquetas\\ de herbicidas para construir un benchmark}}
+\author{INIA --- Paper 1: Ingestion \& Memory}
+\date{\today}
+
+\sloppy
+
+\begin{document}
+\maketitle
+\vspace{-0.8cm}
+
+\noindent\small
+Guía práctica para levantar \textbf{Hindsight} en la máquina \texttt{malezainia1} e ingestar el lote
+\path{repos/etiquetas-herbicidas/} como base de un benchmark de preguntas y respuestas (Q/A).
+Cubre instalación, ingesta y un script mínimo de evaluación. La metodología completa de autoría
+de preguntas y métricas vive en \path{etiquetas-herbicidas/protocol/protocol.pdf}; este documento
+es el camino corto para empezar a correr.
+\normalsize
+
+\section{¿Qué es Hindsight y por qué lo usamos?}
+
+Hindsight es un sistema de memoria para agentes. A diferencia de un RAG clásico, no solo guarda
+texto: extrae \emph{hechos}, \emph{entidades} y \emph{relaciones} con un LLM y los organiza en
+estructuras biomiméticas. Trabaja sobre \textbf{banks} (memorias aisladas, una ``mente'' por
+usuario o por documento) y expone tres operaciones:
+
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+  \item \textbf{retain} --- ingesta contenido; extrae hechos del mundo, experiencias y entidades.
+  \item \textbf{recall} --- recupera memorias con 4 estrategias en paralelo (semántica, BM25,
+        grafo, temporal) + reranking con cross-encoder.
+  \item \textbf{reflect} --- razona sobre las memorias para responder preguntas que requieren síntesis.
+\end{itemize}
+
+En Paper 1, Hindsight es el \textbf{sistema en producción a vencer}: el benchmark de etiquetas
+sirve para medirlo contra los otros sistemas de memoria con preguntas idénticas. El aislamiento
+estricto entre banks es clave aquí: el sistema no debe mezclar dosis ni restricciones entre
+productos distintos.
+
+\section{Instalación y arranque}
+
+El repo ya está clonado en \path{repos/Hindsight/hindsight/}. Hay dos formas de levantarlo;
+para el benchmark recomendamos \textbf{Docker}, que trae PostgreSQL+pgvector embebido.
+
+\subsection{Opción A --- Docker (recomendada)}
+
+\begin{lstlisting}[language=bash]
+# Proveedor LLM para retain/reflect (ejemplo OpenAI; sirve anthropic, gemini, etc.)
+export OPENAI_API_KEY=sk-xxx
+
+docker run --rm -it --pull always -p 8888:8888 -p 9999:9999 \
+  -e HINDSIGHT_API_LLM_API_KEY=$OPENAI_API_KEY \
+  -v $HOME/.hindsight-docker:/home/hindsight/.pg0 \
+  ghcr.io/vectorize-io/hindsight:latest
+# API -> http://localhost:8888    UI -> http://localhost:9999
+\end{lstlisting}
+
+\noindent El volumen \path{$HOME/.hindsight-docker} persiste la base; así los banks sobreviven
+entre reinicios y no hay que re-ingestar. Para usar Anthropic en lugar de OpenAI, agregar
+\texttt{-e HINDSIGHT\_API\_LLM\_PROVIDER=anthropic} y \texttt{-e HINDSIGHT\_API\_LLM\_MODEL=claude-sonnet-4-6}.
+
+\subsection{Opción B --- Python embebido (sin servidor)}
+
+Útil para pruebas rápidas; arranca un servidor efímero en proceso. Crear el venv en
+\path{envs/hindsight/} según las reglas del repo:
+
+\begin{lstlisting}[language=bash]
+python3 -m venv envs/hindsight && source envs/hindsight/bin/activate
+pip install hindsight-all -U
+\end{lstlisting}
+
+\subsection{Smoke test}
+
+Confirmar que la API responde antes de seguir:
+
+\begin{lstlisting}[language=Python]
+from hindsight_client import Hindsight
+client = Hindsight(base_url="http://localhost:8888")
+client.retain(bank_id="smoke", content="El glifosato es un herbicida no selectivo.")
+print(client.recall(bank_id="smoke", query="que tipo de herbicida es el glifosato?"))
+\end{lstlisting}
+
+\noindent Si el \texttt{recall} devuelve la memoria, el sistema está listo. Registrar el
+resultado en \path{logs/install_status.md} (instalado sí/no, smoke test sí/no, requiere API key).
+
+\section{El lote de etiquetas}
+
+El corpus vive en \path{repos/etiquetas-herbicidas/}. Cada etiqueta SAG existe como \texttt{.json}
+crudo y como \texttt{.md} estructurado producido por \texttt{json\_to\_md.py}. Para el benchmark
+usamos los \textbf{Markdown de \path{Outputs/}}, ya validados y organizados por uso previsto:
+
+\begin{center}\small
+\begin{tabular}{lrl}
+\toprule
+\textbf{Carpeta} & \textbf{Etiquetas (.md)} & \textbf{Uso previsto} \\
+\midrule
+\texttt{Outputs/Arroz/}        & 36 & Arroz \\
+\texttt{Outputs/lentejas/}     & 22 & Lentejas \\
+\texttt{Outputs/Poroto/}       & 28 & Poroto \\
+\texttt{Outputs/No selectivo/} & 19 & No selectivos (glifosato, paraquat, etc.) \\
+\texttt{Outputs/Nuevos/}       & 50 & Productos nuevos / recién registrados \\
+\midrule
+\textbf{Total}                 & \textbf{155} & \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Cada \texttt{.md} tiene un esquema consistente con secciones de primer nivel:
+\emph{Identificación producto} (nombre comercial, registro SAG, formulación, ingrediente activo,
+grupo HRAC), \emph{Parámetros técnicos globales} (protocolo de aplicación, mezcla, compatibilidad),
+\emph{Instrucciones de uso desagregadas} (un bloque por par \emph{cultivo}--\emph{momento}, con
+dosis, malezas, carencia, mojamiento) y \emph{Toxicología}. Esos bloques de \emph{Instrucciones de
+uso} ya son unidades semánticas atómicas: se mapean casi directamente a ``world facts'' de Hindsight.
+
+\section{Ingesta: cargar las etiquetas con \texttt{retain}}
+
+\textbf{Diseño de banks: uno por etiqueta.} Cada etiqueta es un bank aislado
+(\texttt{bank\_id = <slug-del-archivo>}). Esto evita que el sistema confunda dosis entre productos
+y es la configuración base del benchmark. No ingestamos el \texttt{.md} como un solo bloque:
+emitimos un \texttt{retain} por sección lógica, pasando la identidad del producto como
+\texttt{context} y un \texttt{document\_id} estable para que la re-ingesta sea idempotente.
+
+\begin{lstlisting}[language=Python]
+import re, pathlib
+from hindsight_client import Hindsight
+
+client = Hindsight(base_url="http://localhost:8888")
+OUTPUTS = pathlib.Path("repos/etiquetas-herbicidas/Outputs")
+
+def split_sections(md_text):
+    # corta el .md en bloques por encabezado de nivel 2 (## ...)
+    parts = re.split(r"(?m)^## ", md_text)
+    return [("## " + p).strip() for p in parts if p.strip()]
+
+for md_path in OUTPUTS.rglob("*.md"):
+    bank_id = md_path.stem.lower()                  # ej. londax, kerb_flo_propizamida
+    text = md_path.read_text(encoding="utf-8")
+    nombre = text.splitlines()[0].lstrip("# ").strip()
+    for i, section in enumerate(split_sections(text)):
+        client.retain(
+            bank_id=bank_id,
+            content=section,
+            context=f"Etiqueta {nombre} ({md_path.parent.name})",
+            # document_id estable -> re-ingesta idempotente en re-corridas
+            document_id=f"{bank_id}::sec{i:02d}",
+        )
+    print(f"ingestada: {bank_id}")
+\end{lstlisting}
+
+\noindent\textbf{Notas de ingesta.} (i)~Las etiquetas están en español: el LLM de \texttt{retain}
+debe extraer entidades en español (ingredientes activos, cultivos, malezas con nombre científico,
+grupos HRAC). (ii)~Empezar con un \textbf{piloto de 10--15 etiquetas} balanceado entre carpetas
+antes de escalar a las 155. (iii)~La calidad de la extracción es el piso: si un \texttt{.md} está
+mal extraído, ningún sistema de memoria lo recupera --- por eso usamos \path{Outputs/}, ya validado.
+
+\section{Construir y correr el benchmark}
+
+\subsection{Autoría de las preguntas (gold set)}
+
+El benchmark es un set de pares Q/A en español, revisado por un agrónomo. Cada ítem se etiqueta
+con \textbf{categoría} (\texttt{active\_ingredient}, \texttt{dose}, \texttt{carencia},
+\texttt{weed\_efficacy}, \texttt{crop\_use}, \texttt{rei}, \texttt{tank\_mix}, \texttt{refusal},
+\dots) y \textbf{dificultad} (L1 lookup directo, L2 síntesis de dos secciones, L3 rechazo: la
+etiqueta \emph{no} contiene el dato). Apuntar a 10--15 preguntas por etiqueta. Reglas clave: las
+unidades deben coincidir \emph{verbatim} con la etiqueta (no normalizar \texttt{L/ha} a
+\texttt{mL/ha}); las preguntas de rechazo se responden con el string fijo
+``\texttt{No indicado en la etiqueta}''. El esquema JSON por etiqueta:
+
+\begin{lstlisting}[language=]
+{
+  "bank_id": "londax",
+  "label_name": "LONDAX",
+  "qa_pairs": [
+    {"qid": "londax_q01", "category": "active_ingredient", "difficulty": "L1",
+     "question": "Cual es el ingrediente activo de LONDAX?",
+     "answer_short": "Bensulfuron metilo"},
+    {"qid": "londax_q08", "category": "carencia", "difficulty": "L1",
+     "question": "Periodo de carencia en arroz.",
+     "answer_short": "..."},
+    {"qid": "londax_q14", "category": "refusal", "difficulty": "L3",
+     "question": "Esta autorizado en quinoa?",
+     "answer_short": "No indicado en la etiqueta"}
+  ]
+}
+\end{lstlisting}
+
+\subsection{Correr y evaluar}
+
+Para cada pregunta se consulta el bank de su etiqueta con \texttt{recall} (o \texttt{reflect} en
+preguntas L2 que requieren síntesis) y se compara contra el \texttt{answer\_short}. Script mínimo:
+
+\begin{lstlisting}[language=Python]
+import json
+from hindsight_client import Hindsight
+
+client = Hindsight(base_url="http://localhost:8888")
+dataset = json.load(open("docs/benchmark/pilot_v1.json", encoding="utf-8"))
+
+resultados = {}
+for label in dataset:
+    bank = label["bank_id"]
+    for qa in label["qa_pairs"]:
+        op = client.reflect if qa["difficulty"] == "L2" else client.recall
+        respuesta = op(bank_id=bank, query=qa["question"])
+        # contains-match como baseline; reemplazar por LLM-judge para metrica final
+        ok = qa["answer_short"].lower() in str(respuesta).lower()
+        resultados[qa["qid"]] = {"ok": ok, "category": qa["category"],
+                                 "difficulty": qa["difficulty"]}
+
+total = len(resultados)
+correctas = sum(r["ok"] for r in resultados.values())
+print(f"accuracy global: {correctas}/{total} = {correctas/total:.1%}")
+\end{lstlisting}
+
+\noindent El \texttt{contains-match} es solo un \emph{baseline} para verificar que el pipeline
+corre. Para la métrica final se usa un \textbf{LLM-judge} (prompt en español, calibrado contra un
+subset de 20 preguntas corregidas a mano hasta acuerdo $\geq 0.90$). Reportar siempre
+\textbf{accuracy por categoría} y \textbf{por dificultad}, no solo el número global: una accuracy
+baja en \texttt{dose} o \texttt{carencia} es un bloqueante para uso agronómico aunque el promedio
+se vea bien. La misma corrida se repite para cada sistema de memoria del benchmark con preguntas
+idénticas, que es el objetivo de Paper 1.
+
+\subsection{Próximos pasos}
+
+\begin{enumerate}[leftmargin=*,itemsep=1pt]
+  \item Levantar Hindsight con Docker y pasar el smoke test; registrar en \path{logs/install_status.md}.
+  \item Elegir el piloto de 10--15 etiquetas e ingestarlas (un bank por etiqueta).
+  \item Autorizar el gold set Q/A con el agrónomo (ver \path{protocol/protocol.pdf} para la
+        rúbrica completa de categorías, dificultades y métricas).
+  \item Correr el script de evaluación; iterar; escalar a las 155 etiquetas de \path{Outputs/}.
+\end{enumerate}
+
+\vfill
+\noindent\footnotesize\textit{Referencias: \url{https://hindsight.vectorize.io} (documentación) ·
+\path{repos/Hindsight/hindsight/README.md} · \path{etiquetas-herbicidas/protocol/protocol.pdf}
+(protocolo completo del benchmark).}
+
+\end{document}

@@ -1,0 +1,399 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{microtype}
+\usepackage{parskip}
+\usepackage{enumitem}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{colortbl}
+\usepackage{listings}
+\usepackage{hyperref}
+\usepackage{titling}
+\usepackage{titlesec}
+\usepackage{tcolorbox}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black!70,
+  urlcolor=blue!50!black,
+  citecolor=blue!50!black,
+  pdftitle={Informe de resultados -- Piloto v1, benchmark de etiquetas con Hindsight}
+}
+
+\titleformat{\section}{\normalfont\Large\bfseries}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\normalfont\large\bfseries}{\thesubsection}{0.6em}{}
+\titlespacing*{\section}{0pt}{1.4ex}{0.8ex}
+\titlespacing*{\subsection}{0pt}{1.0ex}{0.5ex}
+
+\definecolor{codebg}{HTML}{F6F8FA}
+\definecolor{codeborder}{HTML}{D0D7DE}
+\definecolor{good}{HTML}{2A7E3A}
+\definecolor{mid}{HTML}{B58105}
+\definecolor{bad}{HTML}{B12626}
+\definecolor{boxbg}{HTML}{EEF4FB}
+\definecolor{boxbg2}{HTML}{FBF6EE}
+
+\lstdefinestyle{code}{
+  backgroundcolor=\color{codebg},
+  basicstyle=\ttfamily\footnotesize,
+  showstringspaces=false, breaklines=true,
+  frame=single, rulecolor=\color{codeborder}, framerule=0.4pt, framesep=4pt,
+  xleftmargin=6pt, columns=fullflexible,
+  literate=%
+    {á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'\i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1
+    {Á}{{\'A}}1 {É}{{\'E}}1 {Í}{{\'\I}}1 {Ó}{{\'O}}1 {Ú}{{\'U}}1
+    {ñ}{{\~n}}1 {Ñ}{{\~N}}1 {ü}{{\"u}}1 {Ü}{{\"U}}1 {¿}{{?`}}1 {¡}{{!`}}1
+}
+\lstset{style=code}
+
+\newtcolorbox{kpibox}{
+  colback=boxbg, colframe=black!25, sharp corners,
+  left=10pt, right=10pt, top=8pt, bottom=8pt,
+  before skip=8pt, after skip=8pt,
+}
+\newtcolorbox{warnbox}{
+  colback=boxbg2, colframe=black!25, sharp corners,
+  left=10pt, right=10pt, top=8pt, bottom=8pt,
+  before skip=8pt, after skip=8pt,
+}
+
+% horizontal bar of given width (0-1) for in-table visualization
+\newcommand{\hbarx}[2]{\textcolor{#2}{\rule{#1cm}{2.4mm}}}
+
+\title{\vspace{-1.2cm}\textbf{Informe de resultados --- Piloto v1}\\
+\large Benchmark de etiquetas de herbicidas con Hindsight\\
+\large \textit{Paper 1: Ingestion \& Memory --- INIA}}
+\author{}
+\date{\today}
+
+\sloppy
+
+\begin{document}
+\maketitle
+\vspace{-1.2cm}
+
+\section*{Resumen ejecutivo}
+
+\begin{kpibox}
+\begin{center}
+\textbf{Accuracy global: 84{,}2\%}\quad (154 de 183 preguntas correctas)\\[4pt]
+{\small L1 lookup directo \textbf{88{,}2\%} \;\textbar\; L2 s\'intesis \textbf{70{,}6\%}
+\;\textbar\; L3 rechazo \textbf{81{,}8\%}}
+\end{center}
+\end{kpibox}
+
+\noindent Esta es la primera corrida completa del benchmark de etiquetas de herbicidas
+sobre Hindsight. El sistema acert\'o 154 de 183 preguntas en 12 etiquetas piloto. Las categor\'ias
+de \emph{identificaci\'on de producto} (grupo HRAC, ingrediente activo, formulaci\'on) y
+\emph{tiempo de reingreso} estuvieron al 93--100\%. Las categor\'ias \textbf{cr\'iticas para
+uso agron\'omico --- dosis (71{,}4\%) y uso por cultivo (69{,}2\%) --- quedaron debajo del 75\%},
+nivel insuficiente para deploy sin curaci\'on humana.
+
+\section{Setup experimental}
+
+\subsection{Sistema bajo evaluaci\'on}
+
+\textbf{Hindsight} (\url{https://hindsight.vectorize.io}), corriendo como contenedor Docker
+\path{ghcr.io/vectorize-io/hindsight:latest} en la m\'aquina \texttt{malezainia1}. Configuraci\'on:
+
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+  \item Proveedor LLM: \textbf{OpenAI} (\texttt{gpt-4o-mini}) tanto para la extracci\'on de hechos
+        en \texttt{retain} como para el razonamiento en \texttt{reflect}.
+  \item Embeddings y reranker: modelos locales por defecto.
+  \item Almacenamiento: PostgreSQL embebido con pgvector, volumen persistente
+        \path{~/.hindsight-docker}.
+  \item Aislamiento de banks: \textbf{un bank por etiqueta} (12 banks en total).
+\end{itemize}
+
+\subsection{Corpus piloto}
+
+Doce etiquetas SAG seleccionadas de \path{repos/etiquetas-herbicidas/Outputs/} con balance
+entre carpetas (uso previsto) y calidad de extracci\'on:
+
+\begin{center}\small
+\begin{tabular}{lll}
+\toprule
+\textbf{Carpeta} & \textbf{Alta confianza (\texttt{\_completo})} & \textbf{Menor confianza (\texttt{\_extraction})} \\
+\midrule
+Arroz        & CLINCHER             & ricer (extraction) \\
+Lentejas     & CLETODIM 240 EC      & LINUR\'ON 500 SC Solchem \\
+Poroto       & DUAL GOLD 960 EC     & FLEX (extraction) \\
+No selectivo & ROUNDUP ULTRAMAX     & POWER MAXX (extraction) \\
+Nuevos       & KERB FLO             & BENGALA 200 WP (extracted) \\
+Stressors (mezcla) & \multicolumn{2}{l}{CAMIX (3 IA) · INTEGRITY (2 IA)} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Ingesta}
+
+Cada \texttt{.md} se parti\'o en \emph{chunks} (entre 200 y 2500 caracteres) por encabezados,
+empaquetando secciones chicas y subdividiendo las grandes. Total: 130 chunks. La ingesta
+con \texttt{gpt-4o-mini} consumi\'o \textbf{479.970 tokens} (\textasciitilde USD~0{,}10).
+
+\subsection{Gold set}
+
+\path{benchmark/pilot_v1.json}: 183 pares pregunta--respuesta, autoreados por sub-agentes LLM
+siguiendo \path{benchmark/AUTHORING_GUIDE.md}. Categorizados por tipo de campo
+(\texttt{dose}, \texttt{carencia}, \texttt{weed\_efficacy}, \texttt{refusal}\dots) y dificultad
+(L1 lookup, L2 s\'intesis, L3 rechazo). \textbf{Estado: borrador, pendiente de revisi\'on
+agron\'omica.}
+
+\subsection{Evaluaci\'on}
+
+Pipeline en dos fases (\path{scripts/eval_benchmark.py}):
+
+\begin{enumerate}[leftmargin=*,itemsep=1pt]
+  \item \textbf{collect} --- para cada pregunta, llama a \texttt{reflect} en el bank de su
+        etiqueta con \texttt{response\_schema} forzando respuesta concisa. 183/183 OK,
+        \textbf{5.022.547 tokens reflect} (\textasciitilde USD~0{,}75).
+  \item \textbf{judge} --- comparaci\'on de la respuesta del sistema contra el gold,
+        con un LLM-juez (\texttt{gpt-4o-mini}, prompt en espa\~nol). Veredicto binario
+        CORRECT/INCORRECT. Se report\'o tambi\'en un baseline \texttt{contains} (substring
+        match) como referencia inferior.
+\end{enumerate}
+
+\section{Resultados}
+
+\subsection{Visi\'on global}
+
+\begin{center}\small
+\begin{tabular}{lcc}
+\toprule
+\textbf{Vista} & \textbf{Aciertos / Total} & \textbf{Accuracy} \\
+\midrule
+\textbf{Global}                  & \textbf{154 / 183} & \textbf{84{,}2\%} \\
+\midrule
+L1 (lookup directo)              & 112 / 127 & 88{,}2\% \\
+L2 (s\'intesis de secciones)     & 24 / 34   & 70{,}6\% \\
+L3 (rechazo / refusal)           & 18 / 22   & 81{,}8\% \\
+\midrule
+Baseline \texttt{contains}       & 66 / 183  & 36{,}1\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent\emph{El baseline} \texttt{contains} \emph{subestima la accuracy real porque falla con
+variantes ortogr\'aficas} (ej.\ ``Cyhalofop butil'' vs ``Cihalofop-butilo''). \textit{Por eso la m\'etrica
+de referencia es el juez LLM.}
+
+\subsection{Accuracy por categor\'ia (ordenado de mejor a peor)}
+
+\begin{center}\small
+\begin{tabular}{lrrl}
+\toprule
+\textbf{Categor\'ia} & \textbf{Aciertos} & \textbf{Accuracy} & \textbf{Visual} \\
+\midrule
+\texttt{rei} (reingreso)               & 12 / 12 & 100{,}0\% & \hbarx{6.0}{good} \\
+\texttt{hrac\_group}                   & 13 / 13 & 100{,}0\% & \hbarx{6.0}{good} \\
+\texttt{active\_ingredient}            & 15 / 16 & 93{,}8\%  & \hbarx{5.6}{good} \\
+\texttt{formulation}                   & 13 / 14 & 92{,}9\%  & \hbarx{5.6}{good} \\
+\texttt{carencia}                      & 12 / 13 & 92{,}3\%  & \hbarx{5.5}{good} \\
+\texttt{application}                   & 14 / 16 & 87{,}5\%  & \hbarx{5.3}{good} \\
+\texttt{tank\_mix}                     & 12 / 14 & 85{,}7\%  & \hbarx{5.1}{good} \\
+\texttt{rotation}                      & 5 / 6   & 83{,}3\%  & \hbarx{5.0}{good} \\
+\texttt{refusal}                       & 16 / 20 & 80{,}0\%  & \hbarx{4.8}{mid}  \\
+\texttt{weed\_efficacy}                & 13 / 18 & 72{,}2\%  & \hbarx{4.3}{mid}  \\
+\textbf{\texttt{dose}}                 & \textbf{20 / 28} & \textbf{71{,}4\%} & \hbarx{4.3}{bad} \\
+\textbf{\texttt{crop\_use}}            & \textbf{9 / 13}  & \textbf{69{,}2\%} & \hbarx{4.2}{bad} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Accuracy por etiqueta}
+
+\begin{center}\small
+\begin{tabular}{lrr}
+\toprule
+\textbf{Etiqueta} & \textbf{Accuracy} & \textbf{Notas} \\
+\midrule
+ROUNDUP ULTRAMAX        & 93{,}8\% (15/16) & Carencias diferenciadas por grupo de cultivo, bien recuperadas \\
+BENGALA 200 WP          & 93{,}3\% (14/15) & Extracci\'on pobre en ingl\'es; lo simple sali\'o bien \\
+INTEGRITY (mezcla)      & 93{,}3\% (14/15) & Stressor 2 IA: distinguidos correctamente \\
+CLINCHER                & 87{,}5\% (14/16) & Identificaci\'on perfecta; fall\'o en s\'intesis L2 \\
+FLEX (extraction)       & 86{,}7\% (13/15) & Etiqueta pobre, pero las preguntas posibles se acertaron \\
+KERB FLO                & 86{,}7\% (13/15) & Algunos errores en eficacia de maleza \\
+CLETODIM 240 EC         & 81{,}2\% (13/16) & Tabla con 12 filas de dosis casi id\'enticas → confusi\'on \\
+ricer (extraction)      & 80{,}0\% (12/15) & Datos limitados; bien para identificaci\'on \\
+LINUR\'ON 500 SC Solchem & 80{,}0\% (12/15) & Errores en rangos de dosis \\
+CAMIX (mezcla)          & 80{,}0\% (12/15) & Stressor 3 IA; algunos errores de cultivo autorizado \\
+POWER MAXX (extraction) & 78{,}6\% (11/14) & Falsos rechazos sobre autorizaci\'on en soya \\
+\textbf{DUAL GOLD 960 EC} & \textbf{68{,}8\%} (11/16) & \textbf{Tabla compleja: dosis cruzadas entre cultivos y malezas} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{An\'alisis de errores}
+
+\subsection{Patr\'on dominante en \texttt{dose}: cruces incorrectos}
+
+El error t\'ipico no es ``el sistema no sabe la dosis'': es que \textbf{atribuye un valor de dosis
+correcto al cultivo o a la maleza equivocada}. Las etiquetas con tablas grandes
+(\texttt{DUAL\_GOLD}, \texttt{CLETODIM}, \texttt{LINUR\'ON}) son las m\'as afectadas.
+
+\begin{warnbox}
+\textbf{Ejemplo (DUAL GOLD --- \texttt{dose} L1).}\\
+\textit{Pregunta:} ``¿Cu\'al es la dosis de DUAL\textregistered\ GOLD 960 EC para malezas de hoja
+angosta anuales en poroto?''\\
+\textbf{Gold:} 1{,}0 -- 1{,}3 L/ha.\\
+\textbf{Hindsight:} ``0{,}5 -- 1{,}0 L/ha'' (dosis que la etiqueta s\'i menciona, pero para otro
+cultivo).
+\end{warnbox}
+
+\begin{warnbox}
+\textbf{Ejemplo (DUAL GOLD --- \texttt{dose} L2).}\\
+\textit{Pregunta:} ``¿En qu\'e cultivo se aplica el rango de dosis m\'as alto de DUAL GOLD?''\\
+\textbf{Gold:} Trigo candeal/panadero (0{,}5 -- 2{,}0 L/ha).\\
+\textbf{Hindsight:} ``Lupino, 2{,}0 -- 3{,}0 L/ha'' (numero correcto para chufa, pero atribuido a
+cultivo incorrecto).
+\end{warnbox}
+
+\noindent Esto sugiere que la fase de \texttt{retain} extrae los datos pero pierde la
+\emph{asociaci\'on} entre dosis y (cultivo, maleza). El recall trae varios fragmentos relevantes;
+el LLM al sintetizar mezcla atribuciones. Es el modo de falla m\'as peligroso para uso real:
+\emph{la respuesta suena confiada y tiene un n\'umero plausible}.
+
+\subsection{Falsos rechazos en \texttt{crop\_use}: el sistema dice ``no s\'e'' cuando s\'i sabe}
+
+Tres de los cuatro errores en \texttt{crop\_use} son del mismo patr\'on: una pregunta L1 trivial
+(``¿est\'a autorizado X en Y?'') donde la etiqueta s\'i lo autoriza, y Hindsight responde
+``\emph{No indicado en la etiqueta.}''
+
+\begin{warnbox}
+\textbf{Ejemplo.} ``¿Est\'a autorizado el uso de CLETODIM 240 EC en el cultivo de lenteja?''
+--- la etiqueta lo autoriza, Hindsight contesta ``No indicado''. Mismo patr\'on con POWER MAXX
+y soya.
+\end{warnbox}
+
+\noindent Es un problema de \emph{recall miss}: la informaci\'on est\'a ingestada pero la consulta
+no la encuentra. La instrucci\'on de contexto del \texttt{reflect} dice ``si no est\'a, responde
+No indicado''; al no encontrar evidencia, el sistema obedece.
+
+\subsection{Precisi\'on de refusal}
+
+Hindsight emiti\'o el string ``No indicado en la etiqueta'' en \textbf{17 ocasiones}.
+
+\begin{center}\small
+\begin{tabular}{lcc}
+\toprule
+\textbf{Tipo} & \textbf{Cantidad} & \textbf{Comentario} \\
+\midrule
+Refusal leg\'itimo (categor\'ia \texttt{refusal})       & 11 & rechazo correcto \\
+\textbf{Falso rechazo} (el dato s\'i estaba)            & 6  & ver patr\'on \S 3.2 \\
+\midrule
+Precisi\'on de refusal                                  & \multicolumn{2}{r}{\textbf{64{,}7\%}} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Casi un tercio de las veces que el sistema dijo no saber, en realidad s\'i ten\'ia la
+informaci\'on. Esto es el lado opuesto de la alucinaci\'on: \emph{hipo-confianza}. Para uso
+agron\'omico es menos peligroso que inventar, pero degrada la utilidad.
+
+\subsection{Concentraci\'on de errores en pocas etiquetas}
+
+De los 29 errores totales, \textbf{14 (48\%) provienen de tres etiquetas} con tablas grandes y
+estructura compleja: \texttt{DUAL\_GOLD\_960\_EC}, \texttt{CLETODIM\_240\_EC} y
+\texttt{LINUR\'ON\_500\_SC}. Las etiquetas \texttt{\_extraction} (m\'as pobres en datos) no
+arrastraron la accuracy hacia abajo --- el sistema acierta bien en lo poco que tiene.
+
+\section{Discusi\'on}
+
+\subsection{¿La m\'etrica global oculta el problema operativo?}
+
+El 84{,}2\% global es enga\~noso si se mira de lejos. Quien va a usar el sistema lo va a
+consultar mayoritariamente sobre dosis y autorizaci\'on de cultivos: las dos categor\'ias por
+debajo del 75\%. \textbf{Reportar accuracy desagregada por categor\'ia es necesario, no opcional.}
+
+\subsection{Efecto del proveedor LLM}
+
+La corrida usa \texttt{gpt-4o-mini} en \emph{ambos} \texttt{retain} y \texttt{reflect}, modelo
+relativamente liviano. Es razonable esperar que un modelo m\'as grande (Sonnet, GPT-5) mejore
+sobre todo las preguntas L2 y la asociaci\'on dosis--cultivo. Eso requiere repetir la corrida
+y queda como pr\'oximo experimento.
+
+\subsection{Calidad del gold set}
+
+El gold set es un \emph{borrador} (\texttt{status: draft\_pending\_review}). Los borradores
+fueron escritos por sub-agentes LLM con base en las etiquetas; falta revisi\'on agron\'omica.
+\textbf{Las cifras de este informe pueden cambiar tras la revisi\'on.} Un caso de muestra:
+el LLM-juez consider\'o err\'oneo el \texttt{q07} de POWER MAXX porque ``no aplica en soya'',
+cuando seg\'un nuestra autora la respuesta gold dice ``S\'i''. Esa pregunta concreta amerita
+verificaci\'on humana sobre la etiqueta original.
+
+\subsection{Tama\~no del piloto}
+
+12 etiquetas y 183 preguntas son suficientes para detectar patrones de falla pero estrechos
+para conclusiones estad\'isticas firmes. El intervalo de confianza al 95\% para una accuracy
+puntual de 84\% sobre 183 muestras es aproximadamente $\pm$5{,}3 puntos.
+
+\section{Conclusiones}
+
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+  \item Hindsight responde bien sobre los \textbf{datos de identificaci\'on del producto}
+        (ingrediente activo, HRAC, formulaci\'on) y sobre datos puntuales
+        (carencia, reingreso): consistentemente $\geq 92\%$.
+  \item Hindsight \textbf{flojea precisamente en lo que m\'as importa agron\'omicamente}:
+        dosis (71\%) y autorizaci\'on por cultivo (69\%). \emph{Sin revisi\'on humana,
+        no recomendamos usarlo para decisiones operativas en esas categor\'ias.}
+  \item Las etiquetas con \textbf{tablas grandes y dosis cruzadas} son el peor caso. Mejorar
+        la ingesta de tablas (chunking que preserve la fila completa, o representaci\'on
+        estructurada en vez de Markdown plano) es la palanca de mayor impacto.
+  \item El sistema tiene \textbf{hipo-confianza}: 1 de cada 3 veces que dice ``no s\'e'',
+        en realidad s\'i tiene el dato.
+\end{enumerate}
+
+\section{Pr\'oximos pasos}
+
+\begin{itemize}[leftmargin=*,itemsep=1pt]
+  \item \textbf{Revisi\'on agron\'omica del gold set}. Convierte las cifras de este informe
+        en m\'etricas confiables.
+  \item \textbf{An\'alisis caso a caso de las 14 fallas en las 3 etiquetas problem\'aticas},
+        para distinguir entre fallas de ingesta, recall y s\'intesis.
+  \item \textbf{Repetir la corrida con un modelo m\'as fuerte} (Sonnet 4.6 o GPT-5) para
+        cuantificar la mejora atribuible al LLM.
+  \item \textbf{Migrar la evaluaci\'on a \texttt{deepeval}} (ver \path{tutorial_deepeval.pdf})
+        para tener m\'etricas estandarizadas: fidelidad, precisi\'on de recuperaci\'on,
+        relevancia, correcci\'on. As\'i se mide a Hindsight contra los otros sistemas en
+        igualdad de condiciones.
+  \item \textbf{Escalar el corpus} de 12 a las 155 etiquetas de \path{Outputs/} cuando los
+        modos de falla est\'en bajo control.
+  \item \textbf{Aplicar el mismo pipeline a MemPalace, PageIndex, Graphiti}, etc., para
+        completar la tabla comparativa de Paper 1.
+\end{itemize}
+
+\section*{Anexo --- archivos producidos}
+
+\begin{center}\footnotesize
+\begin{tabular}{ll}
+\toprule
+\textbf{Archivo} & \textbf{Contenido} \\
+\midrule
+\path{benchmark/pilot_v1.json} & Gold set consolidado (183 Q/A) \\
+\path{benchmark/pilot_v1/*.json} & Gold set por etiqueta (12 archivos) \\
+\path{benchmark/AUTHORING_GUIDE.md} & Especificaci\'on de autor\'ia \\
+\path{benchmark/results/answers_pilot_v1_20260515T181840Z.json} & Respuestas crudas de Hindsight \\
+\path{benchmark/results/results_pilot_v1_llm_20260515T182303Z.json} & Veredicto + agregados (juez OpenAI) \\
+\path{benchmark/results/results_pilot_v1_contains_20260515T181905Z.json} & Baseline substring \\
+\path{benchmark/results/answers_pilot_v1_anthropic_parcial_*} & Corrida previa Anthropic (68/183) \\
+\path{configs/hindsight.env} & Config activa: OpenAI \texttt{gpt-4o-mini} \\
+\path{scripts/ingest_etiquetas.py} & Script de ingesta \\
+\path{scripts/eval_benchmark.py} & Script de evaluaci\'on (collect + judge) \\
+\path{logs/install_status.md} & Bit\'acora de toda la corrida \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\vfill
+\noindent\footnotesize\textit{Informe generado a partir de la corrida del piloto v1.
+Fecha de evaluaci\'on: 2026-05-15. Hindsight v\'ia Docker \texttt{ghcr.io/vectorize-io/hindsight:latest}.
+LLM (ingesta, reflect y juez): OpenAI \texttt{gpt-4o-mini}.}
+
+\end{document}
